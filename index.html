@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pixel Pomodoro Timer</title>
+    
+    <!-- Tailwind CSS for rapid styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts: "Press Start 2P" (SIL Open Font License - free for commercial use) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    
+    <!-- Tone.js for generating audio tones without external files -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.7.77/Tone.js"></script>
+
+    <style>
+        /* Custom styles */
+        body {
+            font-family: 'Press Start 2P', cursive;
+            background-color: #1a1a1a; /* Dark background */
+            color: #00ff00; /* Classic green terminal text color */
+            text-shadow: 0 0 5px #00ff00, 0 0 10px #00ff00; /* Glow effect */
+        }
+
+        /* Container style, simulating an old monitor bezel */
+        .pixel-container {
+            border: 4px solid #333;
+            box-shadow: 
+                inset 0 0 15px rgba(0,0,0,0.7), /* Inner shadow */
+                4px 4px 0px #000; /* Pixelated outer border */
+            background-color: #0d0d0d;
+            position: relative;
+            overflow: hidden; /* Hide scanline overflow */
+        }
+        
+        /* Simulates CRT monitor scanlines */
+        .pixel-container::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            background: linear-gradient(to bottom, rgba(26, 26, 26, 0) 50%, rgba(0, 0, 0, 0.25) 50%);
+            background-size: 100% 4px;
+            animation: scanline 10s linear infinite;
+        }
+
+        @keyframes scanline {
+            from { background-position: 0 0; }
+            to { background-position: 0 -100px; }
+        }
+
+        /* Button styles */
+        .pixel-button {
+            border: 2px solid #00ff00;
+            background-color: transparent;
+            padding: 8px 16px;
+            text-transform: uppercase;
+            transition: all 0.2s ease;
+            box-shadow: 2px 2px 0px #008000; /* Pixel shadow for buttons */
+        }
+
+        .pixel-button:hover {
+            background-color: #00ff00;
+            color: #1a1a1a;
+            text-shadow: none;
+            box-shadow: 2px 2px 0px #00ff00;
+        }
+        
+        .pixel-button:active {
+            transform: translate(2px, 2px);
+            box-shadow: none;
+        }
+        
+        .pixel-button:disabled {
+            border-color: #333;
+            color: #333;
+            text-shadow: none;
+            box-shadow: 2px 2px 0px #222;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen p-4">
+
+    <div id="pomodoro-app" class="pixel-container w-full max-w-lg p-6 sm:p-8 rounded-lg">
+        
+        <!-- Title and Status -->
+        <div class="text-center mb-6">
+            <h1 id="status-title" class="text-2xl sm:text-3xl mb-2">Focus</h1>
+            <p id="session-count" class="text-sm">Sessions: 0</p>
+        </div>
+
+        <!-- Time Display -->
+        <div class="text-6xl sm:text-8xl text-center mb-8 bg-black/30 p-4 rounded-md border-2 border-green-900/50">
+            <span id="time-display">25:00</span>
+        </div>
+
+        <!-- Control Buttons -->
+        <div class="flex justify-center gap-4 text-xs sm:text-sm">
+            <button id="start-pause-btn" class="pixel-button">Start</button>
+            <button id="reset-btn" class="pixel-button">Reset</button>
+        </div>
+
+        <!-- Settings Area -->
+        <div class="mt-8 pt-4 border-t-2 border-dashed border-green-800/50 text-xs">
+            <h2 class="text-center mb-4">Settings</h2>
+            <div class="flex justify-around items-center">
+                <div class="text-center">
+                    <label for="work-duration">Focus (min)</label>
+                    <input type="number" id="work-duration" value="25" class="w-16 text-center bg-transparent border-b-2 border-green-800/50 focus:outline-none focus:border-green-400 mt-1">
+                </div>
+                <div class="text-center">
+                    <label for="break-duration">Break (min)</label>
+                    <input type="number" id="break-duration" value="5" class="w-16 text-center bg-transparent border-b-2 border-green-800/50 focus:outline-none focus:border-green-400 mt-1">
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // --- DOM Element Selection ---
+        const timeDisplay = document.getElementById('time-display');
+        const startPauseBtn = document.getElementById('start-pause-btn');
+        const resetBtn = document.getElementById('reset-btn');
+        const statusTitle = document.getElementById('status-title');
+        const sessionCountDisplay = document.getElementById('session-count');
+        const workDurationInput = document.getElementById('work-duration');
+        const breakDurationInput = document.getElementById('break-duration');
+
+        // --- State Variables ---
+        let timer; // To hold the setInterval ID
+        let isRunning = false;
+        let isWorkSession = true;
+        let workDuration = 25 * 60; // Default focus time in seconds
+        let breakDuration = 5 * 60; // Default break time in seconds
+        let currentTime = workDuration;
+        let sessionCount = 0;
+
+        // --- Audio Synthesizer (using Tone.js with a retro square wave) ---
+        const synth = new Tone.Synth({
+            oscillator: {
+                type: "square" // Creates a more "8-bit" retro sound
+            }
+        }).toDestination();
+
+        // --- Functions ---
+
+        /**
+         * Updates the time display on the page.
+         */
+        function updateDisplay() {
+            const minutes = Math.floor(currentTime / 60);
+            const seconds = currentTime % 60;
+            timeDisplay.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+            document.title = `${timeDisplay.textContent} - ${isWorkSession ? 'Focus' : 'Break'}`;
+        }
+        
+        /**
+         * Plays a sound notification.
+         * @param {string} note - The musical note to play, e.g., 'C4'.
+         * @param {string} duration - The duration of the note, e.g., "8n".
+         */
+        function playSound(note, duration = "16n") {
+            Tone.start(); // Audio playback requires user interaction first.
+            synth.triggerAttackRelease(note, duration);
+        }
+
+        /**
+         * Switches between work and break sessions.
+         */
+        function switchSession() {
+            isWorkSession = !isWorkSession;
+            
+            if (isWorkSession) {
+                // Start a new work session
+                statusTitle.textContent = 'Focus';
+                currentTime = workDuration;
+                playSound('G3', '8n'); // Sound for starting focus
+            } else {
+                // Start a break session
+                statusTitle.textContent = 'Break';
+                currentTime = breakDuration;
+                sessionCount++;
+                sessionCountDisplay.textContent = `Sessions: ${sessionCount}`;
+                playSound('C4', '8n'); // Sound for starting break
+            }
+            
+            updateDisplay();
+            startTimer(); // Automatically start the next session
+        }
+
+        /**
+         * The core timer logic that ticks every second.
+         */
+        function tick() {
+            if (currentTime > 0) {
+                currentTime--;
+                updateDisplay();
+            } else {
+                clearInterval(timer);
+                isRunning = false;
+                switchSession();
+            }
+        }
+
+        /**
+         * Starts the timer.
+         */
+        function startTimer() {
+            if (isRunning) return;
+            isRunning = true;
+            timer = setInterval(tick, 1000);
+            startPauseBtn.textContent = 'Pause';
+            disableSettings(true);
+        }
+
+        /**
+         * Pauses the timer.
+         */
+        function pauseTimer() {
+            if (!isRunning) return;
+            isRunning = false;
+            clearInterval(timer);
+            startPauseBtn.textContent = 'Resume';
+        }
+
+        /**
+         * Resets the current session timer.
+         */
+        function resetTimer() {
+            clearInterval(timer);
+            isRunning = false;
+            currentTime = isWorkSession ? workDuration : breakDuration;
+            updateDisplay();
+            startPauseBtn.textContent = 'Start';
+            disableSettings(false);
+        }
+        
+        /**
+         * Disables or enables the settings inputs.
+         * @param {boolean} disabled - Whether to disable the inputs.
+         */
+        function disableSettings(disabled) {
+            workDurationInput.disabled = disabled;
+            breakDurationInput.disabled = disabled;
+        }
+
+        // --- Event Listeners ---
+
+        // Start/Pause Button
+        startPauseBtn.addEventListener('click', () => {
+            if (isRunning) {
+                pauseTimer();
+                playSound('G2'); // Retro pause sound
+            } else {
+                startTimer();
+                playSound('C3'); // Retro start sound
+            }
+        });
+
+        // Reset Button
+        resetBtn.addEventListener('click', () => {
+            resetTimer();
+            playSound('E2'); // Retro reset sound
+        });
+        
+        // Listen for changes in the settings inputs
+        workDurationInput.addEventListener('change', () => {
+            const newDuration = parseInt(workDurationInput.value, 10);
+            if (newDuration > 0 && !isRunning) {
+                workDuration = newDuration * 60;
+                if (isWorkSession) {
+                    resetTimer();
+                }
+            } else if (newDuration <= 0) {
+                workDurationInput.value = workDuration / 60; // Revert if invalid
+            }
+        });
+
+        breakDurationInput.addEventListener('change', () => {
+            const newDuration = parseInt(breakDurationInput.value, 10);
+            if (newDuration > 0 && !isRunning) {
+                breakDuration = newDuration * 60;
+                if (!isWorkSession) {
+                    resetTimer();
+                }
+            } else if (newDuration <= 0) {
+                breakDurationInput.value = breakDuration / 60; // Revert if invalid
+            }
+        });
+
+        // --- Initialization ---
+        updateDisplay(); // Initialize the display on page load.
+
+    </script>
+
+</body>
+</html>
